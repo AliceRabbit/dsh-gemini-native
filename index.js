@@ -1,7 +1,7 @@
 import z from '@deepseek-ai/schemastery';
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment';
 import { LlmError } from '@deepseek-ai/dsh-llm';
-import { BASE_URL, DEFAULT_MODELS, GeminiAdapter, NAMESPACE, PROVIDER } from './gemini.js';
+import { BASE_URL, DEFAULT_MODELS, DEFAULT_STREAM_IDLE_TIMEOUT_MS, GeminiAdapter, NAMESPACE, PROVIDER } from './gemini.js';
 import { QuotaRetrySchema, resolveQuotaRetryPolicy } from './quota-retry.js';
 import { RoutingShieldSchema } from './routing-shield.js';
 
@@ -23,6 +23,7 @@ export const Config = z.object({
   apiVersion: z.string().default('v1beta').volatile(),
   models: z.array(model).default(DEFAULT_MODELS).volatile(),
   timeoutMs: z.number().step(1).min(1).default(900000).volatile(),
+  streamIdleTimeoutMs: z.number().step(1).min(0).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS).volatile(),
   headers: z.dict(z.string()).default({}).volatile(),
   quotaRetry: QuotaRetrySchema.volatile(),
   routingShield: RoutingShieldSchema.volatile(),

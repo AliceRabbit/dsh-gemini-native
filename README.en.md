@@ -9,7 +9,7 @@ A Gemini provider plugin for DeepSeek Harness built on Google's official Gen AI 
 - **Native capabilities**: Streaming responses, thinking summaries, image understanding, and tool calling.
 - **Flexible endpoints & models**: Custom API URLs, one-click model fetching, and per-model context window and output limits.
 - **Rate-limit retries**: Automatic exponential backoff for `429` rate limits, temporary quota errors, and transient network failures.
-- **Optional routing shield**: Helps prevent third-party relays from silently routing requests to lower-tier models.
+- **Optional routing shield**: Adjusts the default DeepSeek Harness prompt opening to avoid Gemini upstream model routing downgrades.
 
 ## Installation & Setup
 
@@ -41,22 +41,17 @@ dsh plugin --profile <profile> add https://github.com/AliceRabbit/dsh-gemini-nat
 
 ## Routing shield (optional)
 
-Routing shield is **off** by default, so direct official API requests incur zero extra token usage.
+Routing shield is **off** by default and can be toggled under **Settings → Models → Gemini → Customized settings → Routing shield**:
 
-When using third-party relays, choose a strength level directly under **Settings → Models → Gemini → Customized settings → Routing shield**:
+- Joins the opening sentences of the default DeepSeek Harness system prompt to avoid Gemini upstream routing downgrades.
+- **Zero extra token overhead** and fully prefix-cache friendly. Saved changes apply to subsequent requests.
 
-- **Off** (`off`, default): Leaves requests untouched.
-- **Minimal** (`minimal`): Joins the opening system-prompt sentences only; zero extra tokens and cache-friendly.
-- **Light** (`probe-only`): Low-overhead polymorphic probe protection.
-- **Balanced** (`hybrid`): Balanced protection and input cost.
-- **Strong** (`fortress`): Stronger polymorphic protection with higher input token usage.
-
-You can also configure `routingShield` in Cordis configuration:
+You can also enable `routingShield` in Cordis configuration:
 
 ```yaml
 - id: llm-gemini-native
   config:
-    routingShield: minimal
+    routingShield: true
 ```
 
 ## License

@@ -375,15 +375,15 @@ test('endpoint, credential and model edits do not populate an untouched retry se
   assert.deepEqual(models.calls.mutations[0].ops, [{ op: 'unset', path: ['models'] }]);
 });
 
-test('routing shield defaults to off without materializing and saves atomically in llm-gemini-native', async () => {
+test('routing shield defaults to off without materializing and saves atomically as boolean', async () => {
   const f = await fixture();
-  assert.equal(f.control('shieldStrength').props.value, 'off');
-  assert.ok(nodes(f.find(node => node.type === 'details')).includes(f.control('shieldStrength')));
+  assert.equal(f.control('shieldEnabled').props.checked, false);
+  assert.ok(nodes(f.find(node => node.type === 'details')).includes(f.control('shieldEnabled')));
   await f.submit();
   assert.deepEqual(f.calls.mutations, []);
 
   const edited = await fixture();
-  edited.change('shieldStrength', 'minimal');
+  edited.change('shieldEnabled', true);
   edited.change('endpoint', 'https://gateway.example.test');
   await edited.submit();
   assert.deepEqual(edited.calls.mutations, [{
@@ -391,7 +391,7 @@ test('routing shield defaults to off without materializing and saves atomically 
     revision: 17,
     ops: [
       { op: 'set', path: ['baseURL'], value: 'https://gateway.example.test' },
-      { op: 'set', path: ['routingShield'], value: 'minimal' },
+      { op: 'set', path: ['routingShield'], value: true },
     ],
   }]);
   assert.equal(edited.calls.accepted.length, 1);
@@ -400,12 +400,12 @@ test('routing shield defaults to off without materializing and saves atomically 
   assert.equal(edited.subscribers.size, 0, 'unmount disposes the mirror subscription');
 });
 
-test('routing shield unchanged, reverted, and cancelled drafts do not write', async () => {
+test('routing shield unchanged, reverted, cancelled, and legacy string drafts behave cleanly', async () => {
   for (const action of ['unchanged', 'reverted', 'cancelled']) {
-    const f = await fixture({ routingShield: 'hybrid' });
-    assert.equal(f.control('shieldStrength').props.value, 'hybrid');
-    if (action !== 'unchanged') f.change('shieldStrength', 'fortress');
-    if (action === 'reverted') f.change('shieldStrength', 'hybrid');
+    const f = await fixture({ routingShield: true });
+    assert.equal(f.control('shieldEnabled').props.checked, true);
+    if (action !== 'unchanged') f.change('shieldEnabled', false);
+    if (action === 'reverted') f.change('shieldEnabled', true);
     if (action === 'cancelled') f.button('cancel').props.onClick();
     else await f.submit();
     assert.deepEqual(f.calls.mutations, [], action);
@@ -413,43 +413,78 @@ test('routing shield unchanged, reverted, and cancelled drafts do not write', as
     f.editor.dispose();
     assert.equal(f.subscribers.size, 0);
   }
+  const legacy = await fixture({ routingShield: 'minimal' });
+  assert.equal(legacy.control('shieldEnabled').props.checked, true);
+  legacy.editor.dispose();
 });
 
 test('routing shield disables in read-only or busy states and preserves draft on conflict', async () => {
-  const readonly = await fixture({ routingShield: 'minimal', writable: false });
-  assert.equal(readonly.control('shieldStrength').props.disabled, true);
+  const readonly = await fixture({ routingShield: true, writable: false });
+  assert.equal(readonly.control('shieldEnabled').props.disabled, true);
   await readonly.submit();
   assert.deepEqual(readonly.calls.mutations, []);
 
   let release;
-  const busy = await fixture({ routingShield: 'minimal', mutation: () => new Promise(resolve => { release = resolve; }) });
-  busy.change('shieldStrength', 'fortress');
+  const busy = await fixture({ routingShield: false, mutation: () => new Promise(resolve => { release = resolve; }) });
+  busy.change('shieldEnabled', true);
   const pending = busy.submit();
   busy.editor.render();
-  assert.equal(busy.control('shieldStrength').props.disabled, true);
+  assert.equal(busy.control('shieldEnabled').props.disabled, true);
   release(undefined);
   await pending;
 
-  const conflict = await fixture({ routingShield: 'minimal', mutation: () => ({ ok: false, error: { message: 'Revision conflict' } }) });
-  conflict.change('shieldStrength', 'fortress');
+  const conflict = await fixture({ routingShield: false, mutation: () => ({ ok: false, error: { message: 'Revision conflict' } }) });
+  conflict.change('shieldEnabled', true);
   await conflict.submit();
   conflict.editor.render();
-  assert.equal(conflict.control('shieldStrength').props.value, 'fortress');
+  assert.equal(conflict.control('shieldEnabled').props.checked, true);
   assert.ok(text(conflict.editor.tree).includes('Revision conflict'));
   assert.deepEqual(conflict.calls.closed, []);
 });
 
 test('English and Chinese render localized retry and shield settings', async () => {
-  const keys = ['quotaRetry', 'quotaRetryEnabled', 'retryCount', 'retryInitial', 'retryMax', 'retryHelp', 'invalidRetryCount', 'invalidRetryDelay', 'invalidRetryOrder', 'shieldTitle', 'shieldStrength', 'shieldOff', 'shieldMinimal', 'shieldLight', 'shieldBalanced', 'shieldStrong', 'shieldHelp'];
+  const keys = ['quotaRetry', 'quotaRetryEnabled', 'retryCount', 'retryInitial', 'retryMax', 'retryHelp', 'invalidRetryCount', 'invalidRetryDelay', 'invalidRetryOrder', 'shieldTitle', 'shieldEnabled', 'shieldHelp'];
   for (const locale of ['en', 'zh']) {
     const f = await fixture({ locale });
-    const select = f.control('shieldStrength');
-    assert.deepEqual(select.children.map(option => option.props.value), ['off', 'minimal', 'probe-only', 'hybrid', 'fortress']);
-    assert.deepEqual(select.children.map(text), ['shieldOff', 'shieldMinimal', 'shieldLight', 'shieldBalanced', 'shieldStrong'].map(f.t));
-    if (locale === 'zh') assert.equal(select.props['aria-label'], '防护强度');
+    const toggle = f.control('shieldEnabled');
+    assert.equal(toggle.props.role, 'switch');
+    if (locale === 'zh') assert.equal(toggle.props['aria-label'], '开启防降智');
     for (const key of keys) assert.equal(typeof f.dictionaries[locale][key], 'string', `${locale}:${key}`);
     const content = text(f.editor.tree);
     assert.ok(content.includes(f.t('retryHelp')));
     assert.ok(content.includes(f.t('shieldHelp')));
   }
+});
+
+test('ModelPicker deselect all only clears filtered visible models', async () => {
+  const candidates = [
+    { id: 'gemini-alpha', name: 'Gemini Alpha' },
+    { id: 'gemini-beta', name: 'Gemini Beta' },
+  ];
+  const f = await fixture({ interrogation: async () => ({ ok: true, value: candidates }) });
+  await f.button('fetch').props.onClick();
+  f.editor.render();
+  const pickerElement = nodes(f.editor.tree).find(node => typeof node.type === 'function' && node.type.name === 'ModelPicker');
+  assert.ok(pickerElement, 'ModelPicker should mount after fetching candidates');
+
+  const added = [];
+  const dialog = { showModal() {}, close() {} };
+  const r = new (f.editor.constructor)(props => {
+    const tree = pickerElement.type(props);
+    if (tree?.props?.ref) tree.props.ref.current = dialog;
+    return tree;
+  }, { ...pickerElement.props, onAdd: models => added.push(...models) });
+  r.render();
+  const search = nodes(r.tree).find(node => node.props?.type === 'search');
+  search.props.onChange({ target: { value: 'alpha' } });
+  r.render(false);
+  const toggle = nodes(r.tree).find(node => node.type === 'button' && text(node) === f.t('deselectAll'));
+  assert.ok(toggle, 'filtered view should offer Deselect all');
+  toggle.props.onClick();
+  r.render(false);
+  const adopt = nodes(r.tree).find(node => node.type === 'button' && text(node) === f.t('adopt'));
+  adopt.props.onClick();
+  r.dispose();
+  assert.deepEqual(added.map(model => model.id), ['gemini-beta']);
+  f.editor.dispose();
 });

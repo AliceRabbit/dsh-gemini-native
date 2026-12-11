@@ -29,9 +29,8 @@ window.__ModuleLoader__.load({
         invalidRetryCount: '重试次数需为 1–20 的整数。',
         invalidRetryDelay: '等待时间需为 1–300 秒（最多 3 位小数）。',
         invalidRetryOrder: '最长等待不能小于初始等待。',
-        shieldStrength: '防护强度', shieldTitle: '防降智',
-        shieldOff: '关闭（默认）', shieldMinimal: '极简', shieldLight: '轻量', shieldBalanced: '均衡', shieldStrong: '强化',
-        shieldHelp: '直连官方 API 保持关闭即可；使用中转服务时可按需开启，保存后对后续请求生效。',
+        shieldTitle: '防降智', shieldEnabled: '开启防降智',
+        shieldHelp: '微调系统提示词首句分隔，避免 Gemini 上游对 DeepSeek Harness 默认提示词触发模型路由降级；零额外 token 开销，缓存友好。',
       },
       en: {
         key: 'API key', savedKey: 'Leave blank to keep saved key', newKey: 'Leave blank to use {ref}',
@@ -57,9 +56,8 @@ window.__ModuleLoader__.load({
         invalidRetryCount: 'Max retries must be a whole number from 1 to 20.',
         invalidRetryDelay: 'Delay must be 1–300 seconds (up to 3 decimal places).',
         invalidRetryOrder: 'Max delay cannot be less than initial delay.',
-        shieldStrength: 'Shield strength', shieldTitle: 'Routing shield',
-        shieldOff: 'Off (default)', shieldMinimal: 'Minimal', shieldLight: 'Light', shieldBalanced: 'Balanced', shieldStrong: 'Strong',
-        shieldHelp: 'Keep off for the official API; choose a level for third-party relays. Saved changes apply to subsequent requests.',
+        shieldTitle: 'Routing shield', shieldEnabled: 'Enable routing shield',
+        shieldHelp: 'Adjusts the system-prompt opening separator to avoid Gemini upstream routing downgrades on the default DeepSeek Harness prompt. Zero extra tokens and cache-friendly.',
       },
     };
     // Settings control styles are copied from Harness 0.2.1 and scoped to this plugin.
@@ -115,7 +113,6 @@ window.__ModuleLoader__.load({
       .gn-addModelButton{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm);height:28px;color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;background:0 0;align-self:flex-start;align-items:center;gap:4px;padding:0 10px;font-size:12px;line-height:18px;display:inline-flex}
       .gn-addModelButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
       .gn-input{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);width:100%;height:32px;font:inherit;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);padding:0 10px;font-size:14px;line-height:22px}
-      select.gn-input{cursor:pointer;max-width:240px}
       .gn-input:focus{border-color:var(--dsw-alias-state-business-primary);outline:none}
       .gn-input::placeholder{color:var(--dsw-alias-label-dimmed)}
       .gn-input:disabled{opacity:.6;cursor:default}
@@ -176,8 +173,13 @@ window.__ModuleLoader__.load({
       if (value % 1000 === 0) return `${value / 1000}K`;
       return String(value);
     }
+    let nextKeySeq = 0;
+    function nextRowKey() {
+      return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID() : `gn-row-${++nextKeySeq}`;
+    }
     function draftRows(models) {
-      return models.map(model => ({ key: crypto.randomUUID(), model, expanded: false,
+      return models.map(model => ({ key: nextRowKey(), model, expanded: false,
         contextWindow: formatCapacity(model.contextWindow), maxTokens: formatCapacity(model.maxTokens) }));
     }
     function ModelRow({ row, index, t, update, remove, toggle }) {
@@ -233,7 +235,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'gn-dialogBody' },
             h('div', { className: 'gn-candidateToolbar' },
               h('input', { className: 'gn-input gn-candidateSearch', type: 'search', autoFocus: true, value: query, placeholder: t('search'), 'aria-label': t('search'), onChange: event => setQuery(event.target.value) }),
-              h('button', { type: 'button', className: 'gn-linkButton', disabled: !visible.length, onClick: () => setPicked(current => allPicked ? new Set() : new Set([...current, ...visible.map(model => model.id)])) }, t(allPicked ? 'deselectAll' : 'selectAll'))),
+              h('button', { type: 'button', className: 'gn-linkButton', disabled: !visible.length, onClick: () => setPicked(current => {
+                const next = new Set(current);
+                for (const model of visible) {
+                  if (allPicked) next.delete(model.id);
+                  else next.add(model.id);
+                }
+                return next;
+              }) }, t(allPicked ? 'deselectAll' : 'selectAll'))),
             visible.length ? h('ul', { className: 'gn-candidateList' }, ...visible.map(model => h('li', { className: 'gn-candidate', key: model.id },
               h('label', { className: 'gn-candidateLabel' },
                 h('input', { type: 'checkbox', checked: picked.has(model.id), onChange: () => setPicked(current => { const next = new Set(current); if (!next.delete(model.id)) next.add(model.id); return next; }) }),
@@ -282,7 +291,7 @@ window.__ModuleLoader__.load({
       const [modelsEdited, setModelsEdited] = React.useState(false);
       const [retry, setRetry] = React.useState(() => retryDraft());
       const [retryEdited, setRetryEdited] = React.useState(false);
-      const [shieldMode, setShieldMode] = React.useState('off');
+      const [shieldEnabled, setShieldEnabled] = React.useState(false);
       const [shieldEdited, setShieldEdited] = React.useState(false);
       const retryHelpId = React.useId();
       const retryErrorId = React.useId();
@@ -305,7 +314,7 @@ window.__ModuleLoader__.load({
           setRows(draftRows(found.value.models));
           setOverridden(Object.hasOwn(found.user, 'models'));
           setRetry(retryDraft(found.value.quotaRetry));
-          setShieldMode(found.value.routingShield ?? 'off');
+          setShieldEnabled(Boolean(found.value.routingShield && found.value.routingShield !== 'off'));
         }).catch(error => { if (active) setFailure(error.message); });
         return () => { active = false; };
       }, []);
@@ -370,9 +379,9 @@ window.__ModuleLoader__.load({
           if (retryEdited && JSON.stringify(parsedRetry.value) !== JSON.stringify(acceptedRetry)) {
             ops.push({ op: 'set', path: ['quotaRetry'], value: parsedRetry.value });
           }
-          const acceptedShield = view.value.routingShield ?? 'off';
-          if (shieldEdited && shieldMode !== acceptedShield) {
-            ops.push({ op: 'set', path: ['routingShield'], value: shieldMode });
+          const acceptedShield = Boolean(view.value.routingShield && view.value.routingShield !== 'off');
+          if (shieldEdited && shieldEnabled !== acceptedShield) {
+            ops.push({ op: 'set', path: ['routingShield'], value: shieldEnabled });
           }
           let committed = view;
           if (ops.length) {
@@ -408,11 +417,10 @@ window.__ModuleLoader__.load({
                 endpointError ? h('p', { className: 'gn-error' }, endpointError) : null,
                 h('section', { className: 'gn-modelCatalog', 'aria-label': t('shieldTitle') },
                   h('span', { className: 'gn-modelCatalogTitle' }, t('shieldTitle')),
-                  h('label', { className: 'gn-field' }, h('span', { className: 'gn-fieldLabel' }, t('shieldStrength')),
-                    h('select', { className: 'gn-input', value: shieldMode,
-                      disabled, 'aria-label': t('shieldStrength'), 'aria-describedby': shieldHelpId,
-                      onChange: event => { setShieldMode(event.target.value); setShieldEdited(true); } },
-                      ...[['off', 'shieldOff'], ['minimal', 'shieldMinimal'], ['probe-only', 'shieldLight'], ['hybrid', 'shieldBalanced'], ['fortress', 'shieldStrong']].map(([value, label]) => h('option', { key: value, value }, t(label))))),
+                  h('label', { className: 'gn-checkbox' },
+                    h('input', { type: 'checkbox', role: 'switch', checked: shieldEnabled, 'aria-checked': shieldEnabled,
+                      'aria-label': t('shieldEnabled'), 'aria-describedby': shieldHelpId, disabled,
+                      onChange: event => { setShieldEnabled(event.target.checked); setShieldEdited(true); } }), t('shieldEnabled')),
                   h('p', { id: shieldHelpId, className: 'gn-advancedHint' }, t('shieldHelp'))),
                 h('section', { className: 'gn-modelCatalog', 'aria-label': t('quotaRetry') },
                   h('span', { className: 'gn-modelCatalogTitle' }, t('quotaRetry')),
@@ -470,7 +478,7 @@ window.__ModuleLoader__.load({
           if (edit.contains(event.target)) {
             event.stopPropagation();
             // Let the native Cancel action discard any other provider's draft.
-            for (const editor of section.querySelectorAll(':scope > ul > li > div[class$="_editor"]')) editor.lastElementChild.querySelector('button').click();
+            for (const editor of section.querySelectorAll(':scope > ul > li > div[class$="_editor"]')) editor.lastElementChild?.querySelector('button')?.click();
             setOpen(value => !value);
             setSaved(false);
           } else if (!row.contains(event.target) && event.target.closest('button')) {

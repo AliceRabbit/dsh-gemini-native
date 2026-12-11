@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
-  LlmAdapter, LlmError, attributionHeaders, assertUsableApiKey,
+  IMAGE_OFFLOAD_REQUIRED_CODE, LlmAdapter, LlmError, attributionHeaders, assertUsableApiKey,
   isContextWindowExceededError, isQuotaExceededError,
-  requestImageHandleText, resolveImageAttachmentAccess,
+  offloadedImageText, requestImageHandleText, requiredImageOffload, resolveImageAttachmentAccess,
 } from '@deepseek-ai/dsh-llm';
 import { resolveQuotaRetryPolicy } from './quota-retry.js';
 import { applyRoutingShield } from './routing-shield.js';
@@ -11,6 +11,12 @@ import { applyRoutingShield } from './routing-shield.js';
 export const PROVIDER = 'gemini-native';
 export const NAMESPACE = 'llm-gemini-native';
 export const BASE_URL = 'https://generativelanguage.googleapis.com';
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 0;
+export const IMAGE_REQUEST_BUDGET = Object.freeze({
+  representation: 'base64',
+  maxBytes: 15 * 1024 * 1024,
+  maxImages: 20,
+});
 export const DEFAULT_MODELS = [
   { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
   { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
@@ -44,6 +50,8 @@ function thinkingMode(id, entry) {
   return entry.reasoningEfforts?.length ? 'level' : 'none';
 }
 
+const EFFORT_LABELS = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh' };
+
 export function modelInfo(provider, id, config, entry = config.models.find(model => model.id === id) ?? { id }) {
   const thinking = thinkingMode(id, entry);
   const [levels, defaultLevel] = thinkingDefaults(id);
@@ -57,7 +65,7 @@ export function modelInfo(provider, id, config, entry = config.models.find(model
     context: { contextWindow: entry.contextWindow ?? 1048576 },
     defaultMaxTokens: entry.maxTokens ?? 65536,
     ...(efforts.length ? { reasoning: {
-      efforts: efforts.map(id => ({ id, name: id })),
+      efforts: efforts.map(id => ({ id, name: EFFORT_LABELS[id] ?? id })),
       defaultEffort: efforts.includes(preferred) ? preferred : efforts.includes('medium') ? 'medium' : efforts.at(-1),
     } } : {}),
   };
@@ -90,10 +98,20 @@ function toolName(name) {
     : `tool_${createHash('sha256').update(name).digest('hex').slice(0, 40)}`;
 }
 
+function parseToolArgs(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function restoreParts(block, replay) {
   if (block.type === 'tool-call') {
     const part = { functionCall: {
-      name: toolName(block.name), args: JSON.parse(block.arguments),
+      name: toolName(block.name), args: parseToolArgs(block.arguments),
       ...(replay?.nativeId ? { id: replay.nativeId } : {}),
     } };
     if (replay) Object.assign(part, replay.metadata);
@@ -117,7 +135,6 @@ function restoreParts(block, replay) {
 export async function toRequest(options, config, services = {}) {
   const contents = [];
   const system = options.system ? [options.system] : [];
-  let shield;
   const calls = new Map();
   const images = new Map();
   const append = (role, parts) => {
@@ -131,6 +148,13 @@ export async function toRequest(options, config, services = {}) {
       if (block.type === 'text') parts.push({ text: block.text });
       else if (block.type === 'image') {
         const ref = block.attachment;
+        const access = services.attachments
+          ? resolveImageAttachmentAccess(services.attachments, services.processPath ?? (() => undefined), ref)
+          : undefined;
+        if (block.offloaded) {
+          parts.push({ text: offloadedImageText(ref, access) });
+          continue;
+        }
         let cached = images.get(ref.attachmentId);
         if (!cached) {
           if (!services.attachments) throw new LlmError('Gemini image input requires the attachment service', 'UNSUPPORTED_CONTENT');
@@ -147,7 +171,6 @@ export async function toRequest(options, config, services = {}) {
           };
           images.set(ref.attachmentId, cached);
         }
-        const access = resolveImageAttachmentAccess(services.attachments, services.processPath, ref);
         parts.push({ text: requestImageHandleText(ref, cached.image, access) }, { inlineData: cached.inlineData });
       }
     }
@@ -155,14 +178,21 @@ export async function toRequest(options, config, services = {}) {
   }
   for (const message of options.messages) {
     if (message.role === 'system' || message.role === 'developer') {
-      for (const block of message.content) {
-        if (block.type !== 'text') continue;
-        if (message.role === 'system' && message.source?.kind === 'system-prompt') {
-          const applied = applyRoutingShield(config?.routingShield, block.text, options);
-          if (applied.text) system.push(applied.text);
-          if (applied.shield) shield = applied.shield;
-        } else {
-          system.push(block.text);
+      if (contents.length === 0) {
+        for (const block of message.content) {
+          if (block.type !== 'text') continue;
+          if (message.role === 'system' && message.source?.kind === 'system-prompt') {
+            const applied = applyRoutingShield(config?.routingShield, block.text);
+            if (applied) system.push(applied);
+          } else {
+            system.push(block.text);
+          }
+        }
+      } else {
+        const text = message.content.filter(block => block.type === 'text' && block.text).map(block => block.text).join('\n');
+        if (text) {
+          const escaped = text.replaceAll('</system-reminder>', '<\\/system-reminder>');
+          append('user', [{ text: `<system-reminder>\n${escaped}\n</system-reminder>` }]);
         }
       }
     } else if (message.role === 'assistant') {
@@ -183,6 +213,7 @@ export async function toRequest(options, config, services = {}) {
       const text = parts.filter(part => part.text !== undefined).map(part => part.text).join('\n');
       const media = parts.filter(part => part.inlineData);
       append('user', [{ functionResponse: {
+        name: 'unknown',
         ...calls.get(message.toolCallId),
         response: message.isError ? { error: text } : { output: text },
         ...(media.length ? { parts: media } : {}),
@@ -190,7 +221,20 @@ export async function toRequest(options, config, services = {}) {
     } else append('user', await userParts(message.content));
   }
 
-  if (shield) append('user', [{ text: shield }]);
+  if (images.size > 0) {
+    const offload = requiredImageOffload(
+      options.messages,
+      IMAGE_REQUEST_BUDGET,
+      block => images.get(block.attachment.attachmentId)?.image.data.byteLength ?? block.attachment.bytes,
+    );
+    if (offload > 0) {
+      throw new LlmError(
+        `Gemini request image payload exceeds budget; offload ${offload} oldest image(s)`,
+        IMAGE_OFFLOAD_REQUIRED_CODE,
+        { offloadImages: offload },
+      );
+    }
+  }
 
   const entry = config.models.find(model => model.id === options.model) ?? { id: options.model };
   const model = modelInfo(options.provider, options.model, config, entry);
@@ -251,7 +295,7 @@ export async function* toChunks(stream, options) {
     // Preserve the server's identity even on metadata-only stream chunks.
     if (typeof chunk.modelVersion === 'string' && chunk.modelVersion.trim()) modelVersion = chunk.modelVersion;
     if (chunk.usageMetadata) usage = chunk.usageMetadata;
-    if (chunk.promptFeedback?.blockReason) throw new LlmError(`Gemini blocked the prompt: ${chunk.promptFeedback.blockReason}`, 'CONTENT_FILTER');
+    if (chunk.promptFeedback?.blockReason) throw new LlmError(`Gemini blocked the prompt: ${chunk.promptFeedback.blockReason}`, 'CONTENT_REFUSED');
     const candidate = chunk.candidates?.[0];
     if (!candidate) continue;
     for (const part of candidate.content?.parts ?? []) {
@@ -295,7 +339,7 @@ export async function* toChunks(stream, options) {
   if (current >= 0) yield { type: 'block-end', index: current, block: blocks[current] };
   if (!finish) throw new LlmError('Gemini stream ended before a finish reason was received', 'TRANSPORT');
   if (usage) yield { type: 'usage', usage: {
-    inputTokens: (usage.promptTokenCount ?? 0) - (usage.cachedContentTokenCount ?? 0),
+    inputTokens: Math.max(0, (usage.promptTokenCount ?? 0) - (usage.cachedContentTokenCount ?? 0)),
     outputTokens: (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0),
     ...(usage.cachedContentTokenCount !== undefined ? { cacheReadTokens: usage.cachedContentTokenCount } : {}),
     ...(usage.thoughtsTokenCount !== undefined ? { reasoningTokens: usage.thoughtsTokenCount } : {}),
@@ -306,7 +350,7 @@ export async function* toChunks(stream, options) {
   else if (finish === 'STOP') reason = hasTools ? { kind: 'tool-calls' } : blocks.some(block => block.type === 'text' && block.text)
     ? { kind: 'stop' } : { kind: 'error', failure: { code: 'EMPTY_RESPONSE', message: 'Gemini returned no answer or tool call' } };
   else reason = { kind: 'error', failure: {
-    code: finish === 'MALFORMED_FUNCTION_CALL' ? 'INVALID_RESPONSE' : 'CONTENT_FILTER',
+    code: finish === 'MALFORMED_FUNCTION_CALL' ? 'INVALID_RESPONSE' : 'CONTENT_REFUSED',
     message: `Gemini stopped: ${finish}`,
   } };
   yield { type: 'finish', reason, replayState: { response: {
@@ -314,19 +358,94 @@ export async function* toChunks(stream, options) {
   }, blocks: replay } };
 }
 
+function parseDurationMs(value) {
+  if (typeof value !== 'string') return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*(ms|s)$/i.exec(value.trim());
+  if (!match) return undefined;
+  const ms = Math.ceil(Number(match[1]) * (match[2].toLowerCase() === 'ms' ? 1 : 1000));
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
+function parseErrorRetryDelayMs(message) {
+  try {
+    const parsed = JSON.parse(message);
+    const details = parsed?.error?.details;
+    if (Array.isArray(details)) {
+      for (const detail of details) {
+        const ms = parseDurationMs(detail?.retryDelay);
+        if (ms !== undefined) return ms;
+      }
+    }
+  } catch { /* non-JSON message */ }
+  const match = /\bretry in (\d+(?:\.\d+)?)\s*(ms|s)\b/i.exec(message);
+  return match ? parseDurationMs(`${match[1]}${match[2]}`) : undefined;
+}
+
+function isGeminiContextOverflow(message) {
+  return isContextWindowExceededError(message)
+    || /\binput token count\b.{0,40}\bexceeds\b.{0,40}\bmaximum\b/i.test(message)
+    || /\bexceeds the maximum number of tokens\b/i.test(message);
+}
+
 function sdkError(error, signal) {
   if (error instanceof LlmError) return error;
   if (signal?.aborted) return new LlmError('Gemini request cancelled', 'ABORTED', { cause: error });
-  if (error.name === 'AbortError' || error.name === 'TimeoutError') return new LlmError('Gemini request timed out', 'TIMEOUT', { cause: error });
-  if (error instanceof ApiError) {
-    const status = error.status;
-    const code = isContextWindowExceededError(error.message) ? 'CONTEXT_WINDOW_EXCEEDED'
-      : isQuotaExceededError(error.message) ? 'QUOTA'
-      : status === 401 || status === 403 ? 'AUTH' : status === 429 ? 'RATE_LIMIT'
-      : status >= 500 ? 'SERVER' : 'INVALID_REQUEST';
-    return new LlmError(error.message, code, { status, cause: error });
+  const name = error && typeof error === 'object' ? error.name : undefined;
+  const rawMessage = error && typeof error === 'object' && typeof error.message === 'string'
+    ? error.message : typeof error === 'string' ? error : '';
+  const message = rawMessage.trim() ? rawMessage : 'Gemini request failed';
+  if (name === 'AbortError' || name === 'TimeoutError') {
+    const timeoutMessage = /^Gemini stream idle/i.test(message) ? message : 'Gemini request timed out';
+    return new LlmError(timeoutMessage, 'TIMEOUT', { cause: error });
   }
-  return new LlmError(error.message, 'TRANSPORT', { cause: error });
+  if (error instanceof ApiError) {
+    const rawStatus = error.status;
+    const status = Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+    const code = isGeminiContextOverflow(message) ? 'CONTEXT_WINDOW_EXCEEDED'
+      : isQuotaExceededError(message) ? 'QUOTA'
+      : status === 401 || status === 403 ? 'AUTH' : status === 429 ? 'RATE_LIMIT'
+      : status !== undefined && status >= 500 ? 'SERVER' : 'INVALID_REQUEST';
+    const providerRetryAfterMs = parseErrorRetryDelayMs(message);
+    return new LlmError(message, code, {
+      ...(status !== undefined ? { status } : {}),
+      ...(providerRetryAfterMs !== undefined ? { providerRetryAfterMs } : {}),
+      cause: error,
+    });
+  }
+  return new LlmError(message, 'TRANSPORT', { cause: error });
+}
+
+async function* withIdleTimeout(iterable, idleMs, onTimeout) {
+  if (!Number.isFinite(idleMs) || idleMs <= 0) {
+    yield* iterable;
+    return;
+  }
+  const iterator = iterable[Symbol.asyncIterator]();
+  let done = false;
+  try {
+    while (true) {
+      let timer;
+      const result = await Promise.race([
+        iterator.next(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            onTimeout();
+            const err = new Error(`Gemini stream idle for ${idleMs}ms`);
+            err.name = 'TimeoutError';
+            reject(err);
+          }, idleMs);
+          timer.unref?.();
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (result.done) {
+        done = true;
+        return;
+      }
+      yield result.value;
+    }
+  } finally {
+    if (!done) void iterator.return?.().catch(() => {});
+  }
 }
 
 export class GeminiAdapter extends LlmAdapter {
@@ -358,8 +477,12 @@ export class GeminiAdapter extends LlmAdapter {
     try {
       const apiKey = await this.resolveApiKey(config);
       const request = await toRequest({ ...options, signal }, config, this.services);
+      // Omit httpOptions.fetch in production so @google/genai keeps its Undici no-timeout dispatcher.
       const client = createClient(config, apiKey, this.fetch);
-      yield* toChunks(await client.models.generateContentStream(request), options);
+      const rawStream = await client.models.generateContentStream(request);
+      const idleMs = config.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+      const stream = idleMs > 0 ? withIdleTimeout(rawStream, idleMs, () => consumer.abort()) : rawStream;
+      yield* toChunks(stream, options);
     } catch (error) {
       throw sdkError(error, options.signal);
     } finally {
