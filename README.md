@@ -15,12 +15,17 @@
 
 支持 **DeepSeek Harness 0.2.x**（从 `0.2.1-rc.3` 起）和 **0.3.x**（从 `0.3.0-rc.1` 起）。桌面版自带运行时；使用命令行时请遵循对应 DSH 版本的 Node.js 要求，`0.3.0-rc.1` 需要 Node.js `^24.22.3 || >=26.13.1`。
 
-**界面安装（推荐）**
+**通过「发现」安装和更新（推荐）**
 
-1. 打开左侧边栏 **插件**，点击右上角 **添加插件**。
-2. 输入仓库地址 `https://github.com/AliceRabbit/dsh-gemini-native`（若已发布至 npm 可直接填 `dsh-gemini-native`，也可填入从 [Releases](https://github.com/AliceRabbit/dsh-gemini-native/releases/latest) 下载的 `.tgz` 本地路径），确认安装。
+1. 打开 **插件 → 发现 → 管理索引源 → 添加索引源**。如果没有「发现」，先在实验性插件中启用自定义插件索引。
+2. 粘贴 `https://github.com/AliceRabbit/dsh-gemini-native`，索引文件路径和 Git 引用留空。也可直接使用 [JSON 索引](https://raw.githubusercontent.com/AliceRabbit/dsh-gemini-native/main/index.json) 的地址。
+3. 选中该索引，在 **Gemini Native** 卡片上点击 **安装** 并启用。以后在 **发现** 中刷新该索引，有兼容的新版本时点击 **更新**。
 
-**命令行安装**
+索引从 `v2.2.0` 起收录正式版，每个版本固定到完整 Git 提交。原先从本地目录、压缩包或未固定提交的仓库地址安装的用户，请先确认「发现」里能看到插件，记下自定义设置，再卸载旧副本并从「发现」安装一次。仅添加索引不会改变已有安装来源。
+
+**其他安装方式（手动更新）**
+
+没有「发现」的版本可在 **插件 → 添加插件** 中选择从 [Releases](https://github.com/AliceRabbit/dsh-gemini-native/releases/latest) 下载的 `.tgz`，也可使用命令行：
 
 ```bash
 dsh plugin --profile <profile> add https://github.com/AliceRabbit/dsh-gemini-native

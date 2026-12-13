@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Gemini Native",
+    "zh": "Gemini Native"
+  },
+  "plugins": [
+    {
+      "name": "dsh-gemini-native",
+      "title": {
+        "en": "Gemini Native",
+        "zh": "Gemini Native"
+      },
+      "description": {
+        "en": "Connect to the Gemini API and compatible endpoints with Google's official SDK, supporting streaming, thinking, vision, tool calls, and automatic retries.",
+        "zh": "基于 Google 官方 SDK 接入 Gemini API 与兼容服务，支持流式对话、深度思考、图片理解、工具调用与自动重试。"
+      },
+      "icon": "https://raw.githubusercontent.com/AliceRabbit/dsh-gemini-native/main/icon.svg",
+      "author": "AliceRabbit",
+      "homepage": "https://github.com/AliceRabbit/dsh-gemini-native",
+      "repository": {
+        "url": "https://github.com/AliceRabbit/dsh-gemini-native"
+      },
+      "metadata": {
+        "keywords": [
+          "gemini",
+          "google-genai",
+          "llm",
+          "模型"
+        ]
+      },
+      "versions": [
+        {
+          "version": "2.2.0",
+          "publishTimestamp": 1797153494,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/AliceRabbit/dsh-gemini-native",
+            "commit": "aea95b826a825314f5b83e643aba7b885b86e91e"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
+          }
+        }
+      ]
+    }
+  ]
+}

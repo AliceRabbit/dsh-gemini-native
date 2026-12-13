@@ -15,12 +15,17 @@ A Gemini provider plugin for DeepSeek Harness built on Google's official Gen AI 
 
 Supports **DeepSeek Harness 0.2.x** (from `0.2.1-rc.3`) and **0.3.x** (from `0.3.0-rc.1`). Desktop bundles its runtime. For the CLI, follow the Node.js requirements of your DSH version: `0.3.0-rc.1` requires Node.js `^24.22.3 || >=26.13.1`.
 
-**GUI (Recommended)**
+**Install and update via Discover (recommended)**
 
-1. Open **Plugins** in the left sidebar and click **Add plugin**.
-2. Enter `https://github.com/AliceRabbit/dsh-gemini-native` (or `dsh-gemini-native` if published on npm, or the local path to a `.tgz` archive from [Releases](https://github.com/AliceRabbit/dsh-gemini-native/releases/latest)) and confirm.
+1. Open **Plugins → Discover → Manage indexes → Add index**. If Discover is missing, enable custom plugin indexes under experimental plugins first.
+2. Paste `https://github.com/AliceRabbit/dsh-gemini-native` and leave the index path and Git ref blank. Alternatively, use the [raw JSON index](https://raw.githubusercontent.com/AliceRabbit/dsh-gemini-native/main/index.json) URL.
+3. Select the index, install **Gemini Native**, and enable it. Refresh this index in **Discover** and choose **Update** when a newer compatible release appears.
 
-**CLI**
+The index lists stable releases starting at `v2.2.0`, each pinned to its full Git commit. If you installed from a local directory, archive, or unpinned repository URL, confirm the plugin appears in Discover, note your custom settings, then uninstall the old copy and install once through Discover. Adding the index alone does not change your installation source.
+
+**Other installation methods (manual updates)**
+
+Without Discover, use **Plugins → Add plugin** with a `.tgz` from [Releases](https://github.com/AliceRabbit/dsh-gemini-native/releases/latest), or run:
 
 ```bash
 dsh plugin --profile <profile> add https://github.com/AliceRabbit/dsh-gemini-native
