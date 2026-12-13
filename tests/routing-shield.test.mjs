@@ -45,6 +45,29 @@ test('enabled routingShield joins opening identity sentences without touching co
   assert.deepEqual(await request(input, true), on);
 });
 
+test('sectioned prompts keep notices and updates in place and only join active instructions', async () => {
+  const first = 'You are an AI agent powered by DeepSeek Harness.';
+  const second = 'You are a coding agent powered by the gemini-4-neon model.';
+  const notice = `${first}\n\n${second}`;
+  const messages = freeze([
+    { role: 'system', source: { kind: 'system-prompt', reset: true, sections: [
+      { name: 'identity', state: 'active', order: 0, contentIndex: 0 },
+      { name: 'persona', state: 'active', order: 1, contentIndex: 1 },
+      { name: 'other', state: 'active', order: 2, noticeIndex: [2], contentIndex: 3 },
+    ] }, content: [text(first), text(second), text(notice), text('Keep this.')] },
+    user('hello'),
+    { role: 'system', source: { kind: 'system-prompt', sections: [
+      { name: 'other', state: 'retired', noticeIndex: [0] },
+    ] }, content: [text('Other instructions retired.')] },
+  ]);
+  const off = await request(messages);
+  const on = await request(messages, true);
+  assert.equal(off.config.systemInstruction, `${first}\n\n${second}\n\n${notice}\n\nKeep this.`);
+  assert.equal(on.config.systemInstruction, `${first} ${second}\n\n${notice}\n\nKeep this.`);
+  assert.deepEqual(on.contents, off.contents);
+  assert.deepEqual(on.contents[0].parts, [{ text: 'hello' }, { text: '<system-reminder>\nOther instructions retired.\n</system-reminder>' }]);
+});
+
 test('one-shot system and foreign messages stay untouched while legacy v1 markers are stripped cleanly', async () => {
   const oneShot = await toRequest(
     { provider: PROVIDER, model: DEFAULT_MODELS[0].id, system: 'Title generator', messages: [user('hello', 'u-1')] },

@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
-import {
-  IMAGE_OFFLOAD_REQUIRED_CODE, LlmAdapter, LlmError, attributionHeaders, assertUsableApiKey,
-  isContextWindowExceededError, isQuotaExceededError,
-  offloadedImageText, requestImageHandleText, requiredImageOffload, resolveImageAttachmentAccess,
-} from '@deepseek-ai/dsh-llm';
+import * as credentials from '@deepseek-ai/dsh-credentials';
+import * as llm from '@deepseek-ai/dsh-llm';
 import { resolveQuotaRetryPolicy } from './quota-retry.js';
 import { applyRoutingShield } from './routing-shield.js';
+
+const {
+  IMAGE_OFFLOAD_REQUIRED_CODE, INVALID_CREDENTIAL_CODE, LlmAdapter, LlmError, attributionHeaders,
+  isContextWindowExceededError, isHarnessError, isQuotaExceededError,
+  offloadedImageText, requestImageHandleText, requiredImageOffload, resolveImageAttachmentAccess,
+} = llm;
+// DSH moved key validation out of dsh-llm after 0.2.2. Neither export exists on both lines.
+const normalizeApiKey = credentials.normalizeApiKey ?? llm.normalizeApiKey;
+const invalidToolArguments = llm.LLM_FAILURE_CODES?.INVALID_TOOL_ARGUMENTS ? 'INVALID_TOOL_ARGUMENTS' : 'INVALID_RESPONSE';
 
 export const PROVIDER = 'gemini-native';
 export const NAMESPACE = 'llm-gemini-native';
@@ -80,8 +86,13 @@ export function endpointOptions(baseURL, apiVersion) {
 }
 
 export function createClient(config, apiKey, fetch) {
+  const checked = normalizeApiKey(apiKey);
+  if (!checked.ok) {
+    const problem = checked.reason === 'empty' ? 'is blank' : 'contains invalid characters';
+    throw new LlmError(`Gemini API key (${config.apiKeyEnv}) ${problem}. Enter the raw key in Settings → Models → Gemini.`, INVALID_CREDENTIAL_CODE);
+  }
   return new GoogleGenAI({
-    apiKey: assertUsableApiKey(apiKey, 'gemini-native', config.apiKeyEnv),
+    apiKey: checked.value,
     vertexai: false,
     httpOptions: {
       ...endpointOptions(config.baseURL, config.apiVersion),
@@ -132,6 +143,30 @@ function restoreParts(block, replay) {
   return block.type === 'text' && block.text ? [{ text: block.text }] : [];
 }
 
+function leadingPrompt(message, routingShield) {
+  // DSH 0.3 splits instructions into blocks. Only join adjacent instruction blocks;
+  // replacement and retirement notices must stay verbatim at their original position.
+  const sections = message.source.sections;
+  const active = sections && new Set(sections.filter(s => s.state === 'active').map(s => s.contentIndex));
+  const parts = [];
+  for (let index = 0; index < message.content.length; index++) {
+    const block = message.content[index];
+    if (block.type !== 'text' || !block.text) continue;
+    if (active && !active.has(index)) {
+      parts.push(block.text);
+      continue;
+    }
+    const group = [block.text];
+    while (active?.has(index + 1) && message.content[index + 1]?.type === 'text') {
+      const next = message.content[++index].text;
+      if (next) group.push(next);
+    }
+    const applied = applyRoutingShield(routingShield, group.join('\n\n'));
+    if (applied) parts.push(applied);
+  }
+  return parts;
+}
+
 export async function toRequest(options, config, services = {}) {
   const contents = [];
   const system = options.system ? [options.system] : [];
@@ -179,14 +214,10 @@ export async function toRequest(options, config, services = {}) {
   for (const message of options.messages) {
     if (message.role === 'system' || message.role === 'developer') {
       if (contents.length === 0) {
-        for (const block of message.content) {
-          if (block.type !== 'text') continue;
-          if (message.role === 'system' && message.source?.kind === 'system-prompt') {
-            const applied = applyRoutingShield(config?.routingShield, block.text);
-            if (applied) system.push(applied);
-          } else {
-            system.push(block.text);
-          }
+        if (message.role === 'system' && message.source?.kind === 'system-prompt') {
+          system.push(...leadingPrompt(message, config?.routingShield));
+        } else {
+          for (const block of message.content) if (block.type === 'text') system.push(block.text);
         }
       } else {
         const text = message.content.filter(block => block.type === 'text' && block.text).map(block => block.text).join('\n');
@@ -305,6 +336,9 @@ export async function* toChunks(stream, options) {
           current = -1;
         }
         const call = part.functionCall;
+        if (call.args !== undefined && (!call.args || typeof call.args !== 'object' || Array.isArray(call.args))) {
+          throw new LlmError('Gemini tool arguments must be a JSON object', invalidToolArguments);
+        }
         const index = blocks.length;
         const block = { type: 'tool-call', id: call.id ?? randomUUID(), name: names.get(call.name) ?? call.name, arguments: JSON.stringify(call.args ?? {}) };
         const { functionCall, ...metadata } = part;
@@ -350,7 +384,7 @@ export async function* toChunks(stream, options) {
   else if (finish === 'STOP') reason = hasTools ? { kind: 'tool-calls' } : blocks.some(block => block.type === 'text' && block.text)
     ? { kind: 'stop' } : { kind: 'error', failure: { code: 'EMPTY_RESPONSE', message: 'Gemini returned no answer or tool call' } };
   else reason = { kind: 'error', failure: {
-    code: finish === 'MALFORMED_FUNCTION_CALL' ? 'INVALID_RESPONSE' : 'CONTENT_REFUSED',
+    code: finish === 'MALFORMED_FUNCTION_CALL' ? invalidToolArguments : 'CONTENT_REFUSED',
     message: `Gemini stopped: ${finish}`,
   } };
   yield { type: 'finish', reason, replayState: { response: {
@@ -388,7 +422,7 @@ function isGeminiContextOverflow(message) {
 }
 
 function sdkError(error, signal) {
-  if (error instanceof LlmError) return error;
+  if (isHarnessError(error)) return error;
   if (signal?.aborted) return new LlmError('Gemini request cancelled', 'ABORTED', { cause: error });
   const name = error && typeof error === 'object' ? error.name : undefined;
   const rawMessage = error && typeof error === 'object' && typeof error.message === 'string'

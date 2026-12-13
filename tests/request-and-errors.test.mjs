@@ -1,10 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { HarnessError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm';
 import { ApiError } from '@google/genai';
 import { DEFAULT_MODELS, GeminiAdapter, PROVIDER, toChunks, toRequest } from '../gemini.js';
 
 const text = value => ({ type: 'text', text: value });
 const config = { models: DEFAULT_MODELS, baseURL: 'https://generativelanguage.googleapis.com', apiVersion: 'v1beta', apiKeyEnv: 'GEMINI_API_KEY', timeoutMs: 30000, headers: {} };
+
+test('discovery trims draft keys and rejects invalid keys before sending a request', async () => {
+  const keys = [];
+  const adapter = new GeminiAdapter({
+    options: () => config,
+    resolveApiKey: async () => '  saved-test-key  ',
+    fetch: async (_, init) => {
+      keys.push(new Headers(init.headers).get('x-goog-api-key'));
+      return Response.json({ models: [{ name: 'models/gemini-test', supportedGenerationMethods: ['generateContent'] }] });
+    },
+  });
+  for (const apiKey of ['   ', 'invalid key', 'private\nvalue']) {
+    await assert.rejects(adapter.discover({ apiKey }), error =>
+      error.code === 'INVALID_CREDENTIAL' && error.message.includes(config.apiKeyEnv) && !error.message.includes(apiKey));
+  }
+  assert.equal(keys.length, 0);
+  assert.equal((await adapter.discover({ apiKey: '  draft-key\n' }))[0].id, 'gemini-test');
+  await adapter.discover({});
+  assert.deepEqual(keys, ['draft-key', 'saved-test-key']);
+});
+
+test('invalid stored credentials and attachment failures are not retried as transport errors', async () => {
+  const failure = new HarnessError('Image not found', 'ATTACHMENT_NOT_FOUND');
+  const adapter = new GeminiAdapter({
+    options: () => config, resolveApiKey: async () => 'invalid key',
+    services: { attachments: { imageHostPath: () => undefined, readImageRequest: async () => { throw failure; } } },
+    fetch: async () => assert.fail('unexpected network request'),
+  });
+  const stream = block => Array.fromAsync(adapter.stream({ provider: PROVIDER, model: DEFAULT_MODELS[0].id,
+    messages: [{ role: 'user', content: [block] }] }));
+  await assert.rejects(stream(text('hi')), { code: 'INVALID_CREDENTIAL' });
+  adapter.resolveApiKey = async () => 'test-key';
+  await assert.rejects(stream({ type: 'image', attachment: { attachmentId: 'sha256:aaaa' } }), error => error === failure);
+});
+
+test('invalid Gemini tool calls use the native retry code where supported', async () => {
+  const code = resolveRetryPolicy(undefined, 'test').retryableCodes.includes('INVALID_TOOL_ARGUMENTS')
+    ? 'INVALID_TOOL_ARGUMENTS' : 'INVALID_RESPONSE';
+  const chunks = candidate => Array.fromAsync(toChunks([{ candidates: [candidate] }], {}));
+  const malformed = await chunks({ finishReason: 'MALFORMED_FUNCTION_CALL' });
+  assert.equal(malformed.at(-1).reason.failure.code, code);
+  for (const args of ['{}', [], null, 1]) {
+    await assert.rejects(chunks({ content: { parts: [{ functionCall: { name: 'lookup', args } }] }, finishReason: 'STOP' }), { code });
+  }
+  const noArgs = await chunks({ content: { parts: [{ functionCall: { name: 'lookup' } }] }, finishReason: 'STOP' });
+  assert.equal(noArgs.find(chunk => chunk.type === 'block-end').block.arguments, '{}');
+});
 
 test('offloaded image blocks emit text placeholder without reading image bytes', async () => {
   const ref = { attachmentId: 'sha256:0123456789abcdef', mediaType: 'image/png', bytes: 1024, width: 800, height: 600, name: 'screen.png' };

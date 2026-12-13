@@ -7,10 +7,8 @@ import { Config, apply } from '../index.js';
 import { GeminiAdapter, PROVIDER } from '../gemini.js';
 import { DEFAULT_QUOTA_RETRY, resolveQuotaRetryPolicy } from '../quota-retry.js';
 
-// Optional integration against the actual installed executor, never a reimplementation.
-// Set DSH_RETRY_TEST_MODULE to a module URL or a path relative to this test file.
-const nativeRetry = process.env.DSH_RETRY_TEST_MODULE
-  ? await import(process.env.DSH_RETRY_TEST_MODULE) : undefined;
+// Run against the pinned executor by default, or an explicit DSH build when testing compatibility.
+const nativeRetry = await import(process.env.DSH_RETRY_TEST_MODULE || '@deepseek-ai/dsh-llm-retry');
 
 async function nativeHarness(policy) {
   const events = [];
@@ -37,8 +35,7 @@ async function nativeHarness(policy) {
   return { events, session, control, dispose, run: (overrides = {}) => recover({ ...payload, ...overrides }, () => ({ kind: 'downstream' })) };
 }
 
-const integration = { skip: !nativeRetry };
-test('official executor logs five finite retries with shared budget and exponential backoff', integration, async t => {
+test('official executor logs five finite retries with shared budget and exponential backoff', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = await nativeHarness(resolveQuotaRetryPolicy());
   try {
@@ -64,7 +61,7 @@ test('official executor logs five finite retries with shared budget and exponent
   } finally { await h.dispose(); }
 });
 
-test('official backoff is cancellable and never starts an aborted retry', integration, async t => {
+test('official backoff is cancellable and never starts an aborted retry', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = await nativeHarness(resolveQuotaRetryPolicy());
   try {
@@ -77,7 +74,7 @@ test('official backoff is cancellable and never starts an aborted retry', integr
   } finally { await h.dispose(); }
 });
 
-test('official executor delegates disabled QUOTA, excluded errors, and oversized Retry-After', integration, async () => {
+test('official executor delegates disabled QUOTA, excluded errors, and oversized Retry-After', async () => {
   const off = await nativeHarness(resolveQuotaRetryPolicy({ enabled: false }));
   const on = await nativeHarness(resolveQuotaRetryPolicy());
   try {

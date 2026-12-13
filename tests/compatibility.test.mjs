@@ -7,13 +7,15 @@ const manifest = JSON.parse(await readFile(new URL('../package.json', import.met
 const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
 // DSH admits prerelease runtime versions when evaluating engines.dsh.
 const matches = (version, range) => semver.satisfies(version, range, { includePrerelease: true });
-const dshPeers = ['@deepseek-ai/dsh-launch-environment', '@deepseek-ai/dsh-llm'];
+const dshPeers = ['@deepseek-ai/dsh-credentials', '@deepseek-ai/dsh-launch-environment', '@deepseek-ai/dsh-llm'];
 
-test('DSH compatibility allows the 0.2 release line instead of enumerating tested RCs', () => {
+test('DSH compatibility keeps 0.2 support and admits 0.3 starting with rc.1', () => {
   const range = manifest.engines.dsh;
-  assert.equal(range, '>=0.2.1-rc.3 <0.3.0-0');
   assert.ok(semver.validRange(range));
-  for (const version of ['0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.1-rc.6', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.99-rc.1', '0.2.99']) {
+  for (const version of [
+    '0.2.1-rc.3', '0.2.1', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.2', '0.2.99-rc.1', '0.2.99',
+    '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.1-rc.1', '0.3.99',
+  ]) {
     assert.ok(matches(version, range), `DSH ${version} must be admitted by the declared range`);
     for (const name of dshPeers) {
       assert.equal(manifest.peerDependencies[name], range, `${name} must stay aligned with engines.dsh`);
@@ -22,8 +24,8 @@ test('DSH compatibility allows the 0.2 release line instead of enumerating teste
   }
 });
 
-test('compatibility excludes older releases and every 0.3 prerelease or later release line', () => {
-  for (const version of ['0.1.99', '0.2.0', '0.2.1-rc.2', '0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.3.1', '1.0.0']) {
+test('compatibility excludes older releases, 0.3.0 alphas and all 0.4+ builds', () => {
+  for (const version of ['0.1.99', '0.2.0', '0.2.1-rc.2', '0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.0', '0.4.0-0', '0.4.0-rc.1', '0.4.0', '1.0.0']) {
     assert.equal(matches(version, manifest.engines.dsh), false, version);
   }
 });
@@ -34,7 +36,7 @@ test('fixed development dependencies stay within the runtime and library compati
     assert.ok(matches(manifest.devDependencies[name], manifest.engines.dsh), name);
     assert.ok(matches(manifest.devDependencies[name], manifest.peerDependencies[name]), name);
   }
-  for (const version of ['3.18.5', '3.19.0']) {
+  for (const version of ['3.18.5', '3.19.0', '3.20.0']) {
     assert.ok(matches(version, manifest.peerDependencies['@deepseek-ai/schemastery']));
   }
   assert.equal(matches('4.0.0', manifest.peerDependencies['@deepseek-ai/schemastery']), false);
@@ -48,6 +50,7 @@ test('manifest and lockfile retain the same plugin identity, version, and admiss
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[''].version, manifest.version);
   assert.equal(lock.packages[''].engines.dsh, manifest.engines.dsh);
+  assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies);
   for (const name of [...dshPeers, '@deepseek-ai/schemastery']) {
     assert.equal(lock.packages[''].peerDependencies[name], manifest.peerDependencies[name]);
   }
