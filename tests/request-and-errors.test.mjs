@@ -54,6 +54,60 @@ test('invalid Gemini tool calls use the native retry code where supported', asyn
   assert.equal(noArgs.find(chunk => chunk.type === 'block-end').block.arguments, '{}');
 });
 
+test('retained images use the runtime adapter target and encode the returned bytes once per attachment', async () => {
+  const ref = { attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 1024, width: 800, height: 600 };
+  const model = DEFAULT_MODELS[0].id;
+  const adapter = new GeminiAdapter({ options: () => config });
+  const expected = adapter.imageRequestTarget(PROVIDER, model, ref);
+  const signal = new AbortController().signal;
+  const block = { type: 'image', attachment: ref };
+  let reads = 0;
+  const request = await toRequest({
+    provider: PROVIDER, model, signal, messages: [{ role: 'user', content: [block, block] }],
+  }, config, { attachments: {
+    imageHostPath: () => undefined,
+    async readImageRequest(attachment, target, receivedSignal) {
+      reads++;
+      assert.equal(attachment, ref);
+      assert.equal(receivedSignal, signal);
+      assert.deepEqual(target, expected);
+      if ('maxImageBytes' in expected) {
+        assert.equal(target.maxImageBytes, ref.bytes);
+        assert.equal(target.imageTargetBytes, ref.bytes);
+      } else assert.equal(target.maxBytes, ref.bytes);
+      return { mediaType: 'image/jpeg', width: 400, height: 300, data: new Uint8Array([1, 2, 3]) };
+    },
+  } });
+  assert.equal(reads, 1);
+  const images = request.contents[0].parts.filter(part => part.inlineData);
+  assert.equal(images.length, 2);
+  for (const part of images) assert.deepEqual(part.inlineData, { mimeType: 'image/jpeg', data: 'AQID' });
+});
+
+test('stream forwards model-specific adapter limits to the attachment service before any network call', async () => {
+  const ref = { attachmentId: `sha256:${'b'.repeat(64)}`, mediaType: 'image/png', bytes: 512, width: 80, height: 60 };
+  const model = DEFAULT_MODELS[0].id;
+  const stop = new HarnessError('stop after image validation', 'ATTACHMENT_NOT_FOUND');
+  const adapter = new GeminiAdapter({
+    options: () => config, resolveApiKey: async () => 'test-key',
+    services: { attachments: {
+      imageHostPath: () => undefined,
+      async readImageRequest(_, target) { assert.equal(target.width, 40); throw stop; },
+    } },
+    fetch: async () => assert.fail('unexpected network request'),
+  });
+  const original = adapter.imageRequestTarget.bind(adapter);
+  adapter.imageRequestTarget = (provider, id, image) => {
+    assert.equal(provider, PROVIDER);
+    assert.equal(id, model);
+    assert.equal(image, ref);
+    return { ...original(provider, id, image), width: 40, height: 30 };
+  };
+  await assert.rejects(Array.fromAsync(adapter.stream({
+    provider: PROVIDER, model, messages: [{ role: 'user', content: [{ type: 'image', attachment: ref }] }],
+  })), error => error === stop);
+});
+
 test('offloaded image blocks emit text placeholder without reading image bytes', async () => {
   const ref = { attachmentId: 'sha256:0123456789abcdef', mediaType: 'image/png', bytes: 1024, width: 800, height: 600, name: 'screen.png' };
   let readCalls = 0;

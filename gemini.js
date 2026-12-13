@@ -167,7 +167,7 @@ function leadingPrompt(message, routingShield) {
   return parts;
 }
 
-export async function toRequest(options, config, services = {}) {
+export async function toRequest(options, config, services = {}, adapter = LlmAdapter.prototype) {
   const contents = [];
   const system = options.system ? [options.system] : [];
   const calls = new Map();
@@ -193,9 +193,9 @@ export async function toRequest(options, config, services = {}) {
         let cached = images.get(ref.attachmentId);
         if (!cached) {
           if (!services.attachments) throw new LlmError('Gemini image input requires the attachment service', 'UNSUPPORTED_CONTENT');
-          const image = await services.attachments.readImageRequest(ref, {
-            width: ref.width, height: ref.height, maxBytes: ref.bytes,
-          }, options.signal);
+          // DSH 0.2 and 0.3 use different byte limits. Match the target advertised by the active adapter.
+          const target = adapter.imageRequestTarget(options.provider, options.model, ref);
+          const image = await services.attachments.readImageRequest(ref, target, options.signal);
           const { data } = image;
           cached = {
             image,
@@ -510,7 +510,7 @@ export class GeminiAdapter extends LlmAdapter {
     const signal = options.signal ? AbortSignal.any([options.signal, consumer.signal]) : consumer.signal;
     try {
       const apiKey = await this.resolveApiKey(config);
-      const request = await toRequest({ ...options, signal }, config, this.services);
+      const request = await toRequest({ ...options, signal }, config, this.services, this);
       // Omit httpOptions.fetch in production so @google/genai keeps its Undici no-timeout dispatcher.
       const client = createClient(config, apiKey, this.fetch);
       const rawStream = await client.models.generateContentStream(request);
