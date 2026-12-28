@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { Context } from '@deepseek-ai/cordis';
+import { createRequire } from 'node:module';
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 const defaults = { enabled: true, maxRetries: 5, initialDelayMs: 5000, maxDelayMs: 30000 };
@@ -74,6 +76,26 @@ function fakeReact() {
   }
   return { React, Renderer };
 }
+
+test('the client can resolve each remote service under the installed Cordis key convention', async () => {
+  const version = createRequire(import.meta.url)('@deepseek-ai/cordis/package.json').version;
+  const separator = /^4\.[012]\./.test(version) ? '.' : ':';
+  const ctx = new Context();
+  let plugin;
+  vm.runInNewContext(source, {
+    window: { __ModuleLoader__: { load({ factory }) { plugin = factory(() => fakeReact().React); } } },
+  });
+  try {
+    for (const service of ['settings', 'credentials', 'llm']) {
+      const key = `remote${separator}${service}`;
+      ctx.provide(key);
+      ctx.set(key, { service });
+      const injected = plugin.inject.find(name => name === key || name === `remote.${service}`);
+      assert.ok(injected, key);
+      assert.equal(ctx.get(injected)?.service, service);
+    }
+  } finally { await ctx.fiber.dispose(); }
+});
 
 async function fixture({ quotaRetry, routingShield, writable = true, locale = 'en', user = {}, value = {}, mutation, interrogation } = {}) {
   const { React, Renderer } = fakeReact();

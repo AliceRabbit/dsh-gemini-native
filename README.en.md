@@ -13,7 +13,7 @@ A Gemini provider plugin for DeepSeek Harness built on Google's official Gen AI 
 
 ## Installation & Setup
 
-Supports **DeepSeek Harness 0.2.x** (from `0.2.1-rc.3`) and **0.3.x** (from `0.3.0-rc.1`). Desktop bundles its runtime. For the CLI, follow the Node.js requirements of your DSH version: `0.3.0-rc.1` requires Node.js `^24.22.3 || >=26.13.1`.
+Supports **DeepSeek Harness 0.4.x** (from `0.4.0-rc.1`), **0.3.x** (from `0.3.0-rc.1`), and **0.2.x** (from `0.2.1-rc.3`). Desktop bundles its runtime. The `0.4.0-rc.1` CLI requires Node.js `^24.22.3 || >=26.13.1`.
 
 **Install and update via Discover (recommended)**
 

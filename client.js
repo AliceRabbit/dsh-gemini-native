@@ -496,6 +496,7 @@ window.__ModuleLoader__.load({
         saved ? h('p', { className: 'gn-savedNotice', role: 'status' }, t('saved')) : null);
     }
     return {
+      // DSH 0.2/0.3 need dotted keys. Cordis 4.3 normalizes them to remote:<namespace> on 0.4.
       inject: ['slots', 'locale', 'configForms', 'settingsSchema', 'remote', 'remote.settings', 'remote.credentials', 'remote.llm'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, copy));

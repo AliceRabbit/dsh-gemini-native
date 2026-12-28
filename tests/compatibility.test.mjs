@@ -9,12 +9,13 @@ const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.me
 const matches = (version, range) => semver.satisfies(version, range, { includePrerelease: true });
 const dshPeers = ['@deepseek-ai/dsh-credentials', '@deepseek-ai/dsh-launch-environment', '@deepseek-ai/dsh-llm'];
 
-test('DSH compatibility keeps 0.2 support and admits 0.3 starting with rc.1', () => {
+test('DSH compatibility keeps 0.2 and 0.3 support and admits 0.4 starting with rc.1', () => {
   const range = manifest.engines.dsh;
   assert.ok(semver.validRange(range));
   for (const version of [
     '0.2.1-rc.3', '0.2.1', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.2', '0.2.99-rc.1', '0.2.99',
     '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.1-rc.1', '0.3.99',
+    '0.4.0-rc.1', '0.4.0-rc.2', '0.4.0', '0.4.1-rc.1', '0.4.99',
   ]) {
     assert.ok(matches(version, range), `DSH ${version} must be admitted by the declared range`);
     for (const name of dshPeers) {
@@ -24,8 +25,11 @@ test('DSH compatibility keeps 0.2 support and admits 0.3 starting with rc.1', ()
   }
 });
 
-test('compatibility excludes older releases, 0.3.0 alphas and all 0.4+ builds', () => {
-  for (const version of ['0.1.99', '0.2.0', '0.2.1-rc.2', '0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.0', '0.4.0-0', '0.4.0-rc.1', '0.4.0', '1.0.0']) {
+test('compatibility excludes older releases, pre-RC minor builds and all 0.5+ builds', () => {
+  for (const version of [
+    '0.1.99', '0.2.0', '0.2.1-rc.2', '0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.0',
+    '0.4.0-0', '0.4.0-alpha.3', '0.4.0-rc.0', '0.5.0-0', '0.5.0-rc.1', '0.5.0', '1.0.0',
+  ]) {
     assert.equal(matches(version, manifest.engines.dsh), false, version);
   }
 });
@@ -36,7 +40,7 @@ test('fixed development dependencies stay within the runtime and library compati
     assert.ok(matches(manifest.devDependencies[name], manifest.engines.dsh), name);
     assert.ok(matches(manifest.devDependencies[name], manifest.peerDependencies[name]), name);
   }
-  for (const version of ['3.18.5', '3.19.0', '3.20.0']) {
+  for (const version of ['3.18.5', '3.19.0', '3.20.0', '3.21.0']) {
     assert.ok(matches(version, manifest.peerDependencies['@deepseek-ai/schemastery']));
   }
   assert.equal(matches('4.0.0', manifest.peerDependencies['@deepseek-ai/schemastery']), false);

@@ -12,7 +12,7 @@ const nativeRetry = await import(process.env.DSH_RETRY_TEST_MODULE || '@deepseek
 
 async function nativeHarness(policy) {
   const events = [];
-  let projection, recover, state, dispose;
+  let projection, recover, state, dispose, eventName;
   const ctx = {
     fiber: { uid: 'test-retry-fiber' },
     sessionProjections: {
@@ -23,16 +23,28 @@ async function nativeHarness(policy) {
       },
       stateOf() { return state; },
     },
-    on(name, listener) { assert.equal(name, 'agent/request-error'); recover = listener; return () => {}; },
+    on(name, listener) {
+      assert.ok(['agent/request-error', 'agent/request-finish'].includes(name), name);
+      eventName = name;
+      recover = listener;
+      return () => {};
+    },
     effect(setup) { dispose = setup(); },
     logger: { warn() {} },
   };
   await nativeRetry.apply(ctx, {}, { random: () => 0.5 });
   const session = { append(type, data) { const event = { type, data }; events.push(event); state = projection.apply(state, event); } };
   const control = new AbortController();
-  const payload = { agent: { session }, turn: 'test-turn', step: 'test-step', provider: PROVIDER,
-    retryPolicy: policy, signal: control.signal, failure: { code: 'QUOTA', message: 'Test quota', status: 429 } };
-  return { events, session, control, dispose, run: (overrides = {}) => recover({ ...payload, ...overrides }, () => ({ kind: 'downstream' })) };
+  const payload = { agent: { session }, turn: 'test-turn', step: 'test-step', retryPolicy: policy, signal: control.signal };
+  const quota = { code: 'QUOTA', message: 'Test quota', status: 429 };
+  function run({ failure = quota, reason = { kind: 'error', failure } } = {}) {
+    // Exercise the actual executor's event contract, including the 0.4 success path.
+    const request = eventName === 'agent/request-finish'
+      ? { config: { provider: PROVIDER, model: 'gemini-4-argon' }, reason }
+      : { provider: PROVIDER, failure };
+    return recover({ ...payload, ...request }, () => ({ kind: 'downstream' }));
+  }
+  return { events, session, control, dispose, eventName, run };
 }
 
 test('official executor logs five finite retries with shared budget and exponential backoff', async t => {
@@ -79,6 +91,11 @@ test('official executor delegates disabled QUOTA, excluded errors, and oversized
   const on = await nativeHarness(resolveQuotaRetryPolicy());
   try {
     assert.deepEqual(await off.run(), { kind: 'downstream' });
+    if (on.eventName === 'agent/request-finish') {
+      for (const kind of ['stop', 'tool-calls', 'max-tokens']) {
+        assert.deepEqual(await on.run({ reason: { kind } }), { kind: 'downstream' });
+      }
+    }
     for (const code of ['AUTH', 'ACCOUNT_QUOTA', 'ABORTED', 'INVALID_REQUEST']) {
       assert.deepEqual(await on.run({ failure: { code, message: 'test' } }), { kind: 'downstream' });
     }
