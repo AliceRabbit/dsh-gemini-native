@@ -31,6 +31,18 @@
       },
       "versions": [
         {
+          "version": "2.3.0",
+          "publishTimestamp": 1798440179,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/AliceRabbit/dsh-gemini-native",
+            "commit": "54ea8a99b7bcb4da6f4d9371ce1a2758722743a0"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          }
+        },
+        {
           "version": "2.2.1",
           "publishTimestamp": 1797171600,
           "source": {
